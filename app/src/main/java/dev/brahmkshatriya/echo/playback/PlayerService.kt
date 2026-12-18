@@ -38,6 +38,7 @@ import androidx.media3.common.ThumbRating
 import androidx.media3.common.Tracks
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
@@ -398,10 +399,12 @@ class PlayerService : MediaLibraryService() {
                 exoPlayer.skipSilenceEnabled = effectiveSkipSilence()
                 // Mirrored so the tail trims silence the same way the head does.
                 crossfade?.onSkipSilenceChanged(it)
+                exoPlayer.syncAudioOffload()
             }
             TRUE_CROSSFADE_SECONDS -> {
                 syncCrossfade()
                 exoPlayer.skipSilenceEnabled = effectiveSkipSilence()
+                exoPlayer.syncAudioOffload()
             }
         }
     }
@@ -421,6 +424,7 @@ class PlayerService : MediaLibraryService() {
                 audioEffectsProcessor.setBassBoost(strength)
                 crossfade?.onBassBoostChanged(strength)
             },
+            onEffectsChanged = { exoPlayer.syncAudioOffload() },
         )
     }
 
@@ -696,6 +700,11 @@ class PlayerService : MediaLibraryService() {
         scope.launch(Dispatchers.Main) {
             app.defaultNetworkChanges.collect { eventListener.onDefaultNetworkChanged() }
         }
+        // Casting is a blocker: the local player is parked while a receiver plays, and an active
+        // offload path there would only hold a decoder for nothing. Re-evaluate on both edges.
+        scope.launch(Dispatchers.Main) {
+            CastState.castingFlow.collect { exoPlayer.syncAudioOffload() }
+        }
         // ⚠️ AFTER the listener set, and the sidecar gets NONE of them. Attaching
         // PlayerEventListener / PlayerRadio / TrackingListener / effects / focus to a second player
         // would double-fire history, radio top-up and the skip breakers.
@@ -849,6 +858,8 @@ class PlayerService : MediaLibraryService() {
         // (caught by the override), but calling directly on exoPlayer guarantees the
         // AudioFocusManager's internal state is locked off regardless of any timing race.
         exoPlayer.setAudioAttributes(musicAudioAttributes, false)
+        // Session init may have rebuilt track selection state; assert our eligibility after it.
+        exoPlayer.syncAudioOffload()
 
         // Producer: read the saved queue from disk ONCE into the shared Deferred (see PlayerState). Every
         // consumer awaits THIS — no path runs its own recoverPlaylist, so the cold-start double-restore
@@ -1309,16 +1320,63 @@ class PlayerService : MediaLibraryService() {
 
     private val mediaChangeFlow = MutableSharedFlow<Pair<MediaItem, MediaItem>>()
 
+    /**
+     * The Pixel 10 (Tensor G5) gapless-offload HAL drops audio silently across a natural track
+     * boundary (7c6b37d1). Other devices are not affected, so the workaround is now a denylist
+     * rather than a global ban on offload. Format string rather than a codename: all Pixel 10
+     * variants share the prefix and Build.DEVICE changes per carrier variant.
+     */
+    private fun hasBrokenGaplessOffload(): Boolean =
+        Build.MANUFACTURER.equals("Google", ignoreCase = true) &&
+            Build.MODEL.startsWith("Pixel 10", ignoreCase = true)
+
+    /**
+     * Offload hands decoding and the AudioTrack to the platform/DSP and BYPASSES the app's
+     * AudioProcessor chain (RenderersFactory's note). It is only safe when nothing in that chain
+     * is in use: a stage that is bypassed is a feature that silently disappears.
+     *
+     * The prefs here are the ones the chain actually reads - see [effectiveSkipSilence] and
+     * EffectsListener.applyCustomEffects - so the answer changes whenever those settings do.
+     */
+    private fun canUseAudioOffload(): Boolean {
+        if (hasBrokenGaplessOffload()) return false
+        if (CastState.isCasting) return false
+        // Skip Silence is a sink processor (SilenceSkippingAudioProcessor); offload would skip it.
+        if (app.settings.getBoolean(SKIP_SILENCE, true)) return false
+        // Crossfade needs the ramps, the hand-off mute and the PCM discard in AudioEffectsProcessor.
+        if (app.settings.getInt(TRUE_CROSSFADE_SECONDS, 0) > 0) return false
+        val fx = app.context.globalFx()
+        if (fx.getInt(EffectsListener.BASS_BOOST, 0) > 0) return false
+        val speedIndex = fx.getInt(EffectsListener.PLAYBACK_SPEED, EffectsListener.speedRange.indexOf(1f))
+        if ((EffectsListener.speedRange.getOrNull(speedIndex) ?: 1f) != 1f) return false
+        return true
+    }
+
     @OptIn(UnstableApi::class)
-    private fun offloadPreferences() =
+    private fun offloadPreferences(enabled: Boolean) =
         TrackSelectionParameters.AudioOffloadPreferences.Builder()
-            // Offload is disabled unconditionally. The Pixel 10 (Tensor G5) gapless-offload
-            // HAL drops audio silently across a natural track boundary; forcing ExoPlayer to
-            // decode on the CPU gives device-agnostic software gapless.
-            .setAudioOffloadMode(AUDIO_OFFLOAD_MODE_DISABLED)
+            // ENABLED, not REQUIRED: if the platform declines the format, ExoPlayer falls back to
+            // ordinary PCM output instead of failing playback. DISABLED is kept for every state
+            // above - including the Pixel 10, which must never reach the buggy HAL.
+            .setAudioOffloadMode(
+                if (enabled) AUDIO_OFFLOAD_MODE_ENABLED else AUDIO_OFFLOAD_MODE_DISABLED
+            )
+            // Keep this as the hardware gate: Media3 then only grants offload where the output
+            // can do gapless itself, so the software gapless path is not silently lost.
             .setIsGaplessSupportRequired(true)
-            .setIsSpeedChangeSupportRequired(true)
+            // Plain 1x playback does not need this. Non-1x is gated in [canUseAudioOffload], so
+            // requiring it here would needlessly exclude devices that cannot change speed in offload.
+            .setIsSpeedChangeSupportRequired(false)
             .build()
+
+    @OptIn(UnstableApi::class)
+    private fun ExoPlayer.syncAudioOffload() {
+        val prefs = offloadPreferences(canUseAudioOffload())
+        if (trackSelectionParameters.audioOffloadPreferences == prefs) return
+        trackSelectionParameters = trackSelectionParameters.buildUpon()
+            .setAudioOffloadPreferences(prefs)
+            .build()
+    }
 
     // ⚠⚠ deviceVolumeControl EXISTS BECAUSE THE QUALITY SHEET'S VOLUME SLIDER READ 0%
     // AND DID NOTHING, AND THE CAUSE IS A MEDIA3 DEFAULT. ExoPlayer.Builder's
@@ -1357,8 +1415,6 @@ class PlayerService : MediaLibraryService() {
         // for the current song's first READY before resolving another song. False keeps today's player exactly.
         resolveOnlyPreload: Boolean = false,
     ) = run {
-        val audioOffloadPreferences = offloadPreferences()
-
         val factory = StreamableMediaSource.Factory(
             app, scope, state, extensions, cache, downloadFlow, mediaChangeFlow,
             waitForCurrentReady = resolveOnlyPreload,
@@ -1558,10 +1614,9 @@ class PlayerService : MediaLibraryService() {
             .apply { stuckBufferingTimeoutMs?.let { setStuckBufferingDetectionTimeoutMs(it) } }
             .build()
             .also {
-                it.trackSelectionParameters = it.trackSelectionParameters
-                    .buildUpon()
-                    .setAudioOffloadPreferences(audioOffloadPreferences)
-                    .build()
+                // Computed per player: the sidecar only exists while crossfade > 0, which is
+                // itself a blocker, so it always gets DISABLED even though the factory is shared.
+                it.syncAudioOffload()
                 it.skipSilenceEnabled = effectiveSkipSilence()
             }
     }

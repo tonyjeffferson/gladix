@@ -41,6 +41,12 @@ class EffectsListener(
      * parameters at the end.
      */
     private val applyBassBoost: (Int) -> Unit = { audioEffectsProcessor.setBassBoost(it) },
+    /**
+     * Notified after every FX prefs change. The service uses this to re-evaluate audio offload:
+     * a stage in the bypassed AudioProcessor chain (bass boost, speed/pitch) is a feature that
+     * would silently disappear if offload were left on. Defaulted so isolated tests are unchanged.
+     */
+    private val onEffectsChanged: () -> Unit = {},
 ) : Player.Listener {
 
     // Serial (parallelism=1) view of IO: the two ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION announces — the init
@@ -68,6 +74,7 @@ class EffectsListener(
         // priority, and a setEnabled(false) of ours switched the system EQ off with it.
         // PlayerService's lambda applies it to the main processor AND the crossfade tail's.
         applyBassBoost(current.getInt(BASS_BOOST, 0))
+        onEffectsChanged()
     }
 
     private fun applyPlayback(settings: SharedPreferences) {
