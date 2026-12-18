@@ -1280,12 +1280,11 @@ class PlayerEventListener(
         }
         // ⚠⚠ SETTLE playWhenReady AT THE END OF THE QUEUE. ExoPlayer does NOT clear it on STATE_ENDED,
         // and nothing else here did either, so a queue that simply ran out sat at ENDED with the player
-        // still declaring INTENT TO PLAY — indefinitely. ONE FLAG, FIVE CONSUMERS, all wrong at once:
+        // still declaring INTENT TO PLAY — indefinitely. ONE FLAG, FOUR CONSUMERS, all wrong at once:
         //   1. PlayerFragment:832 trackPlayPause.isChecked      -> the transport shows PAUSE
         //   2. PlayerFragment:833 collapsedTrackPlayPause       -> the mini-bar shows PAUSE too
-        //   3. PlayerFragment.updateWaveMotion (via :776)       -> the seek wave keeps animating
-        //   4. PlayerFragment:838 playingIndicator.alpha        -> via `buffering && playWhenReady`
-        //   5. MainActivity.keepScreenOn (the `if (isTV)` observer) -> screen held awake on a finished queue
+        //   3. PlayerFragment:838 playingIndicator.alpha        -> via `buffering && playWhenReady`
+        //   4. MainActivity.keepScreenOn (the `if (isTV)` observer) -> screen held awake on a finished queue
         // Reported from device as "a PAUSE button offering to pause something that is not playing", which
         // is the one a user actually notices — the others read as cosmetic until you know the cause.
         //
@@ -1333,14 +1332,14 @@ class PlayerEventListener(
         // pause, meaning the foreground timeout was already running before this change.
         //
         // WHAT THIS DELIBERATELY DOES NOT CHANGE: the frozen 02:10/02:10 readout (PlayerUiListener stops
-        // the progress ticker for ENDED — correct, and only conspicuous because the wave next to it kept
-        // moving), and the replay-on-press behaviour, since ShufflePlayer.play()/setPlayWhenReady() still
+        // the progress ticker for ENDED — correct, and only conspicuous because the seek bar next to it
+        // kept updating), and the replay-on-press behaviour, since ShufflePlayer.play()/setPlayWhenReady() still
         // seekTo(0, 0) at ENDED. That branch carries its own never-monitored note and is the same family as
         // the cold-start autoplay bug (investigated, never explained, set down deliberately rather
         // than left pending - see RadioFallback's status note): a queue parked at ENDED is what
         // converts a phantom play request
         // into audible playback of a finished track. Pausing does not remove ENDED, so that interaction is
-        // UNCHANGED — it is only the five playWhenReady consumers above that are fixed.
+        // UNCHANGED — it is only the four playWhenReady consumers above that are fixed.
         // [CORRECTED 2026-11-06] "Never explained" is out of date: the phantom play was our own restored play/pause checkbox, see
         // PlayerFragment.configurePlayerControls. That a play at ENDED seeks to the start still stands.
         // [CORRECTED 2026-11-06, the same day] Only with nothing after the ended song. With songs after it, a play moves to the next
@@ -1351,8 +1350,7 @@ class PlayerEventListener(
         //
         // ⚠⚠ NOT GATED ON !isTv, AND THE FIRST VERSION OF THIS WAS — THAT WAS A BUG. The reasoning was
         // "PlayerRadio.onPlaybackStateChanged already owns end-of-queue on TV". It owns the RADIO
-        // CONTINUATION there; it does not settle playWhenReady, and TV HAS THE SAME FIVE-CONSUMER PROBLEM:
-        //   PlayerTvFragment.updateWaveMotion   reads viewModel.playWhenReady.value   (its own tvSeekWaveBar)
+        // CONTINUATION there; it does not settle playWhenReady, and TV HAS THE SAME FOUR-CONSUMER PROBLEM:
         //   PlayerTvFragment                    tvTrackPlayPause.isChecked = it
         //   PlayerTvFragment                    tvPlayingIndicator.alpha via buffering && it
         //   MainActivity                        `if (isTV) observe(playWhenReady) { keepScreenOn = it }`
@@ -1367,7 +1365,7 @@ class PlayerEventListener(
         // loadPlaylist() and only then seeks and plays, so on the empty-station data shape TV regenerates,
         // gets nothing, and sits at ENDED with no settle at all.
         // COST OF NOT GATING: when tvDriveRadio DOES append, this pause lands first and its `play()`
-        // restores playWhenReady a moment later — a brief glyph/wave flicker for the length of the fetch.
+        // restores playWhenReady a moment later — a brief glyph/seek-bar flicker for the length of the fetch.
         // That is honest state (nothing is playing during it) and it cannot break the append: pause()
         // leaves playbackState at ENDED, so tvDriveRadio's `if (STATE_ENDED && hasNextMediaItem())`
         // recovery still matches.

@@ -21,7 +21,6 @@ import android.view.Display
 import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.widget.ProgressBar
@@ -206,86 +205,13 @@ class PlayerFragment : Fragment() {
         configureBackgroundPlayerView()
     }
 
-    // Wave motion follows the SAME discipline as the Ken Burns background below: a lifecycle pair plus the
-    // playerSheetState observer, with a third condition (isPlaying) that Ken Burns does not have.
-    // The "on" values are captured from the inflated view rather than duplicated as constants here, so the
-    // style stays the single source of truth for amplitude and speed.
-    private var waveSpeedPx = -1
-    private var waveAmplitudePx = -1
-    // NOT Fragment.isResumed: that reports mState and its value during onPause is an ordering detail
-    // of FragmentStateManager. This is our own flag, set explicitly either side.
-    private var waveResumed = false
-
-    // [2026-12-22] The wave is flat while a finger drags the seek bar, as on the Android lock screen's media bar.
-    // seekDragOrigin is null when no finger is on the bar, NaN from touch-down until the first value it sets, then
-    // that value. seekDragging turns true once the thumb has moved more than the system touch slop from there, so a
-    // tap (one jump, then lift) never flattens the wave. Set only between the Slider's onStartTrackingTouch and
-    // onStopTrackingTouch, which the Slider calls for touch alone (Material 1.14.0, BaseSlider.onTouchEvent): D-pad
-    // and accessibility seeks change the value without them and leave the wave as it is.
-    private var seekDragOrigin: Float? = null
-    private var seekDragging = false
-
-    private fun onSeekTouchValue(slider: Slider, value: Float) {
-        val origin = seekDragOrigin ?: return
-        if (seekDragging) return
-        if (origin.isNaN()) {
-            seekDragOrigin = value
-            return
-        }
-        val movedPx = abs(value - origin) / (slider.valueTo - slider.valueFrom) * slider.trackWidth
-        if (movedPx <= ViewConfiguration.get(slider.context).scaledTouchSlop) return
-        seekDragging = true
-        updateWaveMotion()
-    }
-
-    private fun endSeekDrag() {
-        seekDragOrigin = null
-        if (!seekDragging) return
-        seekDragging = false
-        updateWaveMotion()
-    }
-
-    // Read the gating note in styles.xml (EchoLinearProgressIndicator.Wavy) before changing this.
-    // Short version: the phase animator is never cancelled and does not need to be. setWaveSpeed(0)
-    // stops every invalidation, and setWaveAmplitude(0) trips the hasWavyEffect gate so flattening on
-    // pause IS the stop. Do not "fix" this by reaching for the animator.
-    private fun updateWaveMotion() {
-        val wave = binding?.playerControls?.seekWaveBar ?: return
-        if (waveSpeedPx < 0) {
-            waveSpeedPx = wave.waveSpeed
-            waveAmplitudePx = wave.waveAmplitude
-        }
-        // playWhenReady, NOT Current.isPlaying. isPlaying is `player.isPlaying && state == READY`, and
-        // Media3's own isPlaying additionally requires playbackSuppressionReason == NONE — so it goes
-        // FALSE on buffering, on any seek that rebuffers, and on every track transition. Gating on it
-        // flattened the wave on all of those and left it flat until an unrelated event happened to run
-        // this again. playWhenReady tracks the player's INTENT and only changes on a real pause.
-        // MainActivity:109 picked the same signal for keepScreenOn, with the same reasoning.
-        val playing = viewModel.playWhenReady.value
-        val expanded = uiViewModel.playerSheetState.value == STATE_EXPANDED
-        // Amplitude tracks PLAYING only: a paused player shows a flat line, which is what the system
-        // media notification does. Speed additionally requires the wave to be on screen and the fragment
-        // resumed — collapsed is the one state the library does not handle for us, because the sheet's
-        // views stay attached and window-visible when it slides down.
-        // [2026-12-22] A drag flattens and stops it the same way a pause does (seekDragging).
-        val waving = playing && !seekDragging
-        wave.waveAmplitude = if (waving) waveAmplitudePx else 0
-        wave.waveSpeed = if (waving && expanded && waveResumed) waveSpeedPx else 0
-    }
-
     override fun onPause() {
         super.onPause()
-        waveResumed = false
-        // [2026-12-22] The view can go away mid-drag without an onStopTrackingTouch, which would leave the wave flat.
-        endSeekDrag()
-        updateWaveMotion()
         binding?.bgImage?.pause()
     }
 
     override fun onResume() {
         super.onResume()
-        waveResumed = true
-        updateWaveMotion()
         if (uiViewModel.playerSheetState.value == STATE_EXPANDED)
             binding?.bgImage?.resume()
     }
@@ -517,7 +443,6 @@ class PlayerFragment : Fragment() {
                 STATE_EXPANDED -> binding.bgImage.resume()
                 else -> binding.bgImage.pause()
             }
-            updateWaveMotion()
             // Canvas/video is fullscreen-only — re-run applyPlayer() for the new sheet state: on collapse it
             // DETACHES the video surface (playerView.player = null) so the Canvas/video stops rendering in the
             // mini-bar (surface-only — audio keeps playing via the service player); on expand it re-attaches
@@ -1003,13 +928,6 @@ class PlayerFragment : Fragment() {
             }
         }
 
-        // The wave's primary driver, and deliberately a GATED observer rather than a raw launch:
-        // ContextUtils.observe is flowWithLifecycle(STARTED), so it re-subscribes on every ON_START and a
-        // StateFlow replays its current value. That makes this LEVEL-driven — a missed edge self-corrects
-        // at the next wake instead of leaving the wave wrong indefinitely, which is what the previous
-        // edge-only wiring off the `current` collector did.
-        observe(viewModel.playWhenReady) { updateWaveMotion() }
-
         // ⚠️ DELIBERATELY UNGATED — DO NOT REPLACE WITH observe(). 2026-09-04.
         //
         // WHAT THE GATE WAS FOR, AND HOW I KNOW: nothing specific. `observe` is ContextUtils.observe =
@@ -1102,7 +1020,6 @@ class PlayerFragment : Fragment() {
             binding.playerControls.run {
                 if (!seekBar.isPressed) {
                     bufferBar.progress = buff.toInt()
-                    seekWaveBar.progress = curr.toInt()
                     seekBar.value = max(0f, min(curr.toFloat(), seekBar.valueTo))
                     trackCurrentTime.text = curr.toTimeString()
                 }
@@ -1125,7 +1042,6 @@ class PlayerFragment : Fragment() {
             }
             binding.playerControls.run {
                 bufferBar.max = duration.toInt()
-                seekWaveBar.max = duration.toInt()
                 seekBar.apply {
                     value = max(0f, min(value, duration.toFloat()))
                     valueTo = 1f + duration
@@ -1180,26 +1096,12 @@ class PlayerFragment : Fragment() {
         binding.playerControls.run {
             seekBar.apply {
                 addOnChangeListener { _, value, fromUser ->
-                    if (fromUser) {
-                        trackCurrentTime.text = value.toLong().toTimeString()
-                        // The wave is a separate view from the Slider, so it is NOT carried along by the
-                        // drag. The progress observer above is gated on !seekBar.isPressed, so during a
-                        // gesture nothing else updates it and the wave would visibly lag the thumb for the
-                        // whole drag. Drive it from here so the two stay together; fromUser keeps this off
-                        // the programmatic path, which the observer already owns.
-                        seekWaveBar.progress = value.toInt()
-                        onSeekTouchValue(seekBar, value)
-                    }
+                    if (fromUser) trackCurrentTime.text = value.toLong().toTimeString()
                 }
                 addOnSliderTouchListener(object : Slider.OnSliderTouchListener {
-                    override fun onStartTrackingTouch(slider: Slider) {
-                        seekDragOrigin = Float.NaN
-                    }
-
-                    override fun onStopTrackingTouch(slider: Slider) {
-                        endSeekDrag()
+                    override fun onStartTrackingTouch(slider: Slider) = Unit
+                    override fun onStopTrackingTouch(slider: Slider) =
                         viewModel.seekTo(slider.value.toLong())
-                    }
                 })
                 val uiModeManager =
                     requireContext().getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
@@ -1385,8 +1287,8 @@ class PlayerFragment : Fragment() {
                 // runtime setIndicatorColor here would override that and paint the buffer line straight
                 // back. Only the rail is tinted now. Same treatment as bufferBar below and tvBufferBar in
                 // PlayerTvFragment; keep all three in step.
-                // BUFFERING IS NOW SHOWN NOWHERE IN THE APP - the full screen and TV players lost it in
-                // 1055 for the wavy seek bar, and this was the last surface still drawing one. See the
+                // BUFFERING IS NOW SHOWN NOWHERE IN THE APP - the full screen and TV players lost it when
+                // the seek bar was reworked, and this was the last surface still drawing one. See the
                 // note on collapsed_buffer in item_player_collapsed_controls.xml for the full reasoning
                 // and for why this view still exists (it carries the rail, its 0.5 alpha and its zero
                 // gap size, none of which can move to collapsed_seekbar).
@@ -1396,35 +1298,16 @@ class PlayerFragment : Fragment() {
             }
 
             binding.playerControls.run {
-                // The accent goes on the WAVE, not the Slider's active track. seekBar.trackColorActive is
-                // transparent in XML so the wave is the only thing drawing the position line — but a
-                // runtime tint would override that XML and paint a straight line back under the wave.
                 // ⚠⚠ NEUTRAL BY DESIGN - DO NOT RE-TINT THIS FROM PlayerColors.accent.
                 // It will look plain next to the rest of the player and that is the trade, made knowingly.
-                //
-                // ⚠⚠ 1. THE COUPLING WAS STRUCTURAL, NOT A TUNING PROBLEM. The background here is
-                // a BLURRED VERSION OF THE SAME ARTWORK the accent is extracted from (bgImage via
-                // ImageUtils.loadBlurred; accent via Palette in PlayerColors.getColorsFrom). On a monochrome
-                // cover both land in the same region of colour space BY CONSTRUCTION, and no swatch choice
-                // escapes it - lightVibrant, darkVibrant and the muted fallbacks are all drawn from the same
-                // pixels. OBSERVED: a warm red cover (Ray Lamontagne, "Supernova") rendered the played wave
-                // as dark red on red - a smudge, not a progress indicator - while the theme-derived rail
-                // beside it stayed perfectly legible. The two halves of one control, opposite problems,
-                // same track.
-                //
-                // ⚠️ 2. THE PAUSED STATE IS THE ACCESSIBILITY BASELINE, NOT THE PLAYING ONE.
-                // updateWaveMotion sets waveAmplitude = 0 on pause, so the wave flattens to a plain 4dp
-                // line and loses the shape cue that helps it read at low contrast. Motion cannot be the
-                // sole means of making a control perceivable (WCAG 1.4.11, which also sets the 3:1 non-text
-                // contrast threshold). Judge any future tint against the PAUSED render.
-                //
-                // ⚠️ 3. FOUR SHIPPING PLAYERS BREAK THE COUPLING THE SAME WAY - Spotify, Apple
-                // Music, YouTube Music, Tidal: the background carries the artwork, the progress control is a
-                // fixed neutral. None of them tints the bar.
-                //
-                // ⚠️ 4. AND GLADIX ALREADY AGREED WITH THEM EVERYWHERE ELSE: the Android Auto and
-                // lock-screen renderings use a fixed-colour bar. The in-app player was the odd one out
-                // within its own app.
+                // The background here is a BLURRED VERSION OF THE SAME ARTWORK the accent is extracted
+                // from (bgImage via ImageUtils.loadBlurred; accent via Palette in PlayerColors.getColorsFrom).
+                // On a monochrome cover both land in the same region of colour space BY CONSTRUCTION, and no
+                // swatch choice escapes it. OBSERVED: a warm red cover rendered the played line dark red on
+                // red - a smudge, not a progress indicator - while the neutral rail stayed legible.
+                // Four shipping players (Spotify, Apple Music, YouTube Music, Tidal) do the same: artwork
+                // behind, fixed neutral control in front. Gladix agrees everywhere else too - Android Auto
+                // and the lock screen use a fixed-colour bar, so the in-app player was the odd one out.
                 //
                 // ⚠⚠ WHY amoled_fg AND NOT ?attr/colorOnSurface, WHICH THE RAIL USED TO USE:
                 // colorOnSurface is WALLPAPER-DERIVED under DynamicColors on Android 12+, so it carries a
@@ -1432,14 +1315,6 @@ class PlayerFragment : Fragment() {
                 // @color/black in light, @color/white in night - and is already this player's foreground
                 // token (transport buttons, artist name, trackSubtitle, icon tints). ONE SOURCE FOR BOTH
                 // HALVES means they cannot drift apart on someone else's phone.
-                // Verified on device in LIGHT mode: the player renders light, the transport buttons are
-                // black, and they read clearly against the dimmed blurred cover - so the buttons were
-                // already the experiment for this colour in both themes.
-                //
-                // ⚠️ PARKED, NOT BUILT: an AMBIENT-GLOW alternative - a soft blurred
-                // artwork-tinted shadow BEHIND a neutral wave. It would keep artwork presence on the control
-                // without putting colour where contrast has to be. More work than this and unverified; it is
-                // the answer if the tinting is ever missed.
                 //
                 // ⚠️ SCOPE: THIS ROW ONLY. PlayerColors.accent is untouched and still tints the
                 // blurred background, the heart when checked, the playing indicator, the collapsed
@@ -1448,7 +1323,7 @@ class PlayerFragment : Fragment() {
                 // ACCENT - it took PlayerColors.background, as the note at trackSubtitle below has
                 // always said. The two comments contradicted each other; this one was wrong.
                 val seekNeutral = ContextCompat.getColor(requireContext(), R.color.amoled_fg)
-                seekWaveBar.setIndicatorColor(seekNeutral)
+                seekBar.trackActiveTintList = ColorStateList.valueOf(seekNeutral)
                 // The heart is the one control here that shows a persistent CHOICE, so it gets the
                 // accent when checked and stays amoled_fg otherwise (see color/button_player_heart.xml
                 // for why accent's weak-palette fallback is acceptable on a glyph but not on a fill).
@@ -1468,7 +1343,7 @@ class PlayerFragment : Fragment() {
                 // timestamps use below. Taking it here means the row cannot drift from the text
                 // beside it, per device or per track.
                 // ⚠️ THIS IS NOT A REVERSAL OF THE "NEUTRAL BY DESIGN" DECISION ABOVE.
-                // That one is about the SEEK ROW - the wave, the thumb and the pill - and its
+                // That one is about the SEEK ROW - the line, the thumb and the pill - and its
                 // argument is that artwork COLOUR must not land where contrast has to be. These are
                 // not artwork colour: onBackground is the artwork's own paired FOREGROUND, and the
                 // accent still goes nowhere near this row.
@@ -1543,8 +1418,8 @@ class PlayerFragment : Fragment() {
                 trackNext.iconTint = transportGlyph
                 trackNext.backgroundTintList = transportCircle
                 // ⚠⚠ THE PILL IS NEUTRAL, NOT ARTWORK-TINTED, AND BOTH HALVES COME FROM THE SAME
-                // TOKEN AS THE WAVE AND THUMB. It used to take PlayerColors.background with
-                // onBackground text - correct while the wave and thumb were artwork-tinted too, and
+                // TOKEN AS THE TRACK AND THUMB. It used to take PlayerColors.background with
+                // onBackground text - correct while the track and thumb were artwork-tinted too, and
                 // wrong the moment they went neutral, because it left the pill as the ONLY coloured
                 // element in the seek row. It is also the least important thing in that row (a
                 // secondary affordance opening QualitySelectionBottomSheet), so it was pulling the
@@ -1568,15 +1443,15 @@ class PlayerFragment : Fragment() {
                 val pillScrim = ColorUtils.setAlphaComponent(seekNeutral, 0x1F)
                 trackSubtitle.backgroundTintList = ColorStateList.valueOf(pillScrim)
                 trackSubtitle.setTextColor(seekNeutral)
-                // The thumb MUST match the wave: it reads as the LEADING EDGE of the played portion, and
+                // The thumb MUST match the track: it reads as the LEADING EDGE of the played portion, and
                 // a coloured thumb over a neutral track is not a pattern any shipping player uses.
                 seekBar.thumbTintList = ColorStateList.valueOf(seekNeutral)
                 playingIndicator.setIndicatorColor(colors.accent)
                 // bufferBar.setIndicatorColor is DELIBERATELY ABSENT — do not restore it without also
                 // changing the layout. bufferBar's indicator is transparent in XML because
                 // DeterminateDrawable never assigns startFraction (it stays 0f), so the indicator can only
-                // fill from the left edge and drew a solid accent line under the whole played portion,
-                // visible through the wave. A runtime setIndicatorColor here would override that XML and
+                // fill from the left edge and drew a solid line under the whole played portion, straight
+                // through the active track. A runtime setIndicatorColor here would override that XML and
                 // paint it straight back. Only the rail is tinted now. See the note on bufferBar in
                 // item_player_controls.xml. PlayerTvFragment carries the same omission for tvBufferBar —
                 // keep the two in step.
