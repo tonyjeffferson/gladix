@@ -1455,13 +1455,9 @@ class PlayerService : MediaLibraryService() {
         // which recomputes isLoading from !targetBufferSizeReached on every call with no stickiness
         // at all. The cap only becomes a hazard when maxBuffer is raised far enough that a normal
         // track reaches it ABOVE minBuffer - which is the next note.
-        // ⚠️ AND THAT IS WHY maxBufferMs IS NOT SET TO A WHOLE-TRACK LENGTH. "Buffer the
-        // entire track in one pass, so there is no paused loader to drop a socket" is a real strategy
-        // and it works only if the BYTE cap also exceeds the file. It does at 320 kbps (a 3.5 min
-        // track is ~10.5 MB, inside the 13.1 MB cap) and it cannot at FLAC 16/44 (~26 MB) inside any
-        // memory budget worth defending - so FLAC would stop on the byte cap at 105 s with minBuffer
-        // far below it, which is the same sticky band wearing different numbers. Rejected for that
-        // reason, not on memory grounds alone.
+        // The rolling window is capped at 15 minutes and the allocator at 25 MiB. Whichever limit
+        // comes first wins: ordinary tracks can hold up to 15 minutes, while high-bitrate tracks
+        // naturally hold less. Loading resumes whenever playback drains below the target window.
         //
         // ⚠️ ONE INSTANCE PER PLAYER, NEVER SHARED. Built inside this function, so the main
         // player and the crossfade sidecar each get their own (setLoadControl stores it as
@@ -1502,7 +1498,14 @@ class PlayerService : MediaLibraryService() {
         // next song, refuse for anything else. The crossfade sidecar passes false and keeps this Builder result exactly.
         val loadControl = if (resolveOnlyPreload) NextItemPreload.ResolveOnlyLoadControl(state)
         else DefaultLoadControl.Builder()
-            .setBufferDurationsMs(50_000, 50_000, 1_000, 2_000)
+            .setAllocator(
+                androidx.media3.exoplayer.upstream.DefaultAllocator(
+                    /* trimOnReset = */ true,
+                    C.DEFAULT_BUFFER_SEGMENT_SIZE,
+                )
+            )
+            .setBufferDurationsMs(MAX_BUFFER_MS, MAX_BUFFER_MS, 1_000, 2_000)
+            .setTargetBufferBytes(MAX_BUFFER_BYTES)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
@@ -1593,6 +1596,8 @@ class PlayerService : MediaLibraryService() {
     }
 
     companion object {
+        private const val MAX_BUFFER_MS = 15 * 60 * 1_000
+        private const val MAX_BUFFER_BYTES = 25 * 1024 * 1024
         // 90s, chosen against the OBSERVED storm rather than a round number: the build-1039 service
         // creation storms ran 42-73 s, so this clears the worst measured case with ~25% margin while
         // holding 40-60 MB for a quarter less time than a 120 s window would. Expiring mid-storm is not a

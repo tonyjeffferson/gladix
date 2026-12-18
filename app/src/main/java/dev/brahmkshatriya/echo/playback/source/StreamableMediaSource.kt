@@ -71,17 +71,9 @@ fun playerExtractors(): DefaultExtractorsFactory =
     DefaultExtractorsFactory().setMp3ExtractorFlags(Mp3Extractor.FLAG_ENABLE_CONSTANT_BITRATE_SEEKING)
 
 /**
- * [2026-12-18] How many bytes a song's loader reads before it stops to ask the LoadControl whether to go on (R4's value).
- * Media3's default is 1 MiB (ProgressiveMediaSource.DEFAULT_LOADING_CHECK_INTERVAL_BYTES, 1.11.1): ProgressiveMediaPeriod's
- * ExtractingLoadable.load closes its loadCondition and posts onContinueLoadingRequested only every that many bytes, so a
- * load could run up to 1 MiB past the moment the LoadControl would have said stop. For NextItemPreload that was most of
- * the point: at 128 kbit/s 1 MiB is ~65 s of audio, so a "5 s" preload actually buffered about a minute of some songs and
- * a few seconds of others. With 64 KiB the overshoot is ~4 s at 128 kbit/s and ~2 s at 256 kbit/s, so TARGET_PRELOAD_US
- * means about what it says whatever the bitrate.
- * Main player (inferred, not measured): its LoadControl now answers every 64 KiB instead of every 1 MiB, one hop to the
- * playback thread each time, during which the loader waits. At 256 kbit/s that is one hop every ~2 s of audio; on a fast
- * link filling the 50 s buffer, ~25 hops a second. Its stop point is also reached sooner (it overshoots maxBufferMs by
- * at most 64 KiB, not 1 MiB), so it holds slightly less beyond 50 s, never less than 50 s.
+ * [2026-12-18] How many bytes a song's loader reads before it stops to ask the LoadControl whether to go on.
+ * Media3's default is 1 MiB (ProgressiveMediaSource.DEFAULT_LOADING_CHECK_INTERVAL_BYTES, 1.11.1). At 64 KiB the
+ * duration and allocator limits are revisited frequently, bounding overshoot of the rolling buffer budget.
  */
 const val CHECK_INTERVAL_BYTES = 64 * 1024
 

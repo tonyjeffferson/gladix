@@ -51,11 +51,11 @@ import kotlinx.coroutines.launch
  *    Wi-Fi, YouTube Music alone, Next ~20 s into each song): the resolve had finished 18-40 s before every tap, and
  *    tap -> READY was still 0.7-0.9 s on good links and 3.0-3.7 s on slow ones. R2, which buffers ahead, reached
  *    PLAYING ~30 ms after the tap. COST: a progressive load pauses only every continueLoadingCheckIntervalBytes
- *    (Media3's default 1 MB, kept), so the preload loads ~1 MB (~50 s of Opus 160, ~8 s of FLAC), then PARKS WITH
+ *    (Media3's default 1 MB, since reduced to 64 KiB), so preloading remains bounded by the allocator budget, then PARKS WITH
  *    ITS CONNECTION OPEN (ProgressiveMediaPeriod.ExtractingLoadable.load blocks on loadCondition with the DataSource
  *    open) until the song becomes the loading period.
  *    [CORRECTED 2026-12-18] The 1 MB is no longer kept: the interval is 64 KiB (CHECK_INTERVAL_BYTES, StreamableMediaSource)
- *    and the target 20 s, so the preload buffers ~20 s of audio plus at most 64 KiB, whatever the bitrate. If the link dropped meanwhile, the resumed read fails after
+ *    and the target 15 min, capped at 25 MiB, so the preload buffers up to that window or byte budget. If the link dropped meanwhile, the resumed read fails after
  *    DefaultHttpDataSource's 8 s read timeout and Media3 reopens at once, behind the buffered audio. A preload that
  *    fails (403, timeout) is silent until the tap: the reused period then throws it as a source error to
  *    PlayerEventListener.onPlayerError, the same path as a failed open at the tap.
@@ -74,7 +74,7 @@ import kotlinx.coroutines.launch
  * (ExoPlayerImplInternal.maybeContinuePreloading, MediaPeriodHolder.isFullyPreloaded, media3 1.11.1; 1.10.1 the same).
  * A working progressive preload loads a whole 1 MB chunk, past a 10 s target, before it could be asked again, so it
  * printed only the ~0 lines too. R1 and R2 DO buffer ahead (a 20 s target set once at player build): measured on R2
- * 2026-12-17, PLAYING ~30 ms after the tap on every preloaded skip.
+ * 2026-12-17, PLAYING ~30 ms after the tap on every preloaded skip. The current rolling target is 15 min/25 MiB.
  *
  * WHY UPSTREAM TURNED PRELOADING OFF, AND WHY THE REPEAT-ONE GATES MUST STAY. Upstream's f83b1ee6 (2025-05-26, "fix
  * stutter and repeat", in this repo's history) set PreloadConfiguration(C.TIME_UNSET) and made the resolve async again.
@@ -278,21 +278,21 @@ class NextItemPreload(
      */
     class ResolveOnlyLoadControl(private val state: PlayerState) : DefaultLoadControl(
         DefaultAllocator(/* trimOnReset= */ true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
-        /* minBufferMs= */ 50_000,
-        /* minBufferForLocalPlaybackMs= */ 50_000,
-        /* maxBufferMs= */ 50_000,
-        /* maxBufferForLocalPlaybackMs= */ 50_000,
+        /* minBufferMs= */ BUFFER_TARGET_MS,
+        /* minBufferForLocalPlaybackMs= */ BUFFER_TARGET_MS,
+        /* maxBufferMs= */ BUFFER_TARGET_MS,
+        /* maxBufferForLocalPlaybackMs= */ BUFFER_TARGET_MS,
         /* bufferForPlaybackMs= */ 1_000,
         /* bufferForPlaybackForLocalPlaybackMs= */ 1_000,
         /* bufferForPlaybackAfterRebufferMs= */ 2_000,
         /* bufferForPlaybackAfterRebufferForLocalPlaybackMs= */ 2_000,
-        /* targetBufferBytes= */ DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES,
+        /* targetBufferBytes= */ BUFFER_TARGET_BYTES,
         /* prioritizeTimeOverSizeThresholds= */ false,
         /* prioritizeTimeOverSizeThresholdsForLocalPlayback= */ false,
         /* backBufferDurationMs= */ DefaultLoadControl.DEFAULT_BACK_BUFFER_DURATION_MS,
         /* retainBackBufferFromKeyframe= */ DefaultLoadControl.DEFAULT_RETAIN_BACK_BUFFER_FROM_KEYFRAME,
         // The Builder's map, as its constructor fills it.
-        mapOf(PlayerId.PRELOAD.name to DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES_FOR_PRELOAD),
+        mapOf(PlayerId.PRELOAD.name to BUFFER_TARGET_BYTES),
     ) {
         // Playback thread only (ExoPlayerImplInternal.maybeContinuePreloading), so one scratch pair is safe.
         private val window = Timeline.Window()
@@ -362,16 +362,13 @@ class NextItemPreload(
     }
 
     companion object {
-        // Any value other than TIME_UNSET turns the preload on. [2026-12-17] For an Http song it is also the buffer
-        // target: Media3 stops loading the preload once 5 s are buffered (MediaPeriodHolder.isFullyPreloaded), but a
-        // progressive load only stops at a 1 MB boundary, so in practice it is the first 1 MB (~50 s of Opus 160, ~8 s
-        // of FLAC). 5 s is above bufferForPlaybackMs (1 s), which is what lets playback start at the tap. A Raw song
-        // buffers nothing whatever this says (ResolveOnlyLoadControl).
-        // [CORRECTED 2026-12-18] 20 s (R1's and R2's value), and the interval is 64 KiB (CHECK_INTERVAL_BYTES), so it
-        // stops at ~20 s plus at most 64 KiB, not at the first 1 MB. 20 s also covers bufferForPlaybackAfterRebufferMs
-        // (2 s) many times over, so a slow link after the tap starts with a cushion, not 1 s.
-        private const val TARGET_PRELOAD_US = 20_000_000L
-        private const val NEAR_END_MS = 120_000L
+        // Any value other than TIME_UNSET turns the preload on. Preload one queued song up to the
+        // rolling duration/byte budget; ordinary playback replenishes the current song every 60 s.
+        // Raw source buffering follows the source-specific gates above.
+        private const val TARGET_PRELOAD_US = 15 * 60 * C.MICROS_PER_SECOND
+        private const val BUFFER_TARGET_MS = 15 * 60 * 1_000
+        private const val BUFFER_TARGET_BYTES = 25 * 1024 * 1024
+        private const val NEAR_END_MS = 30_000L
         private const val STALE_CHECK_MS = 60_000L
         private const val REFUSED_MAX = 32
         private const val REFUSED_TRIES = 2
