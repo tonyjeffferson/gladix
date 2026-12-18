@@ -30,6 +30,7 @@ import dev.brahmkshatriya.echo.playback.PlayerService.Companion.selectServerInde
 import dev.brahmkshatriya.echo.utils.Serializer.getSerialized
 import dev.brahmkshatriya.echo.utils.Serializer.putSerialized
 import dev.brahmkshatriya.echo.utils.Serializer.toData
+import dev.brahmkshatriya.echo.utils.image.ImageUtils.playerResolution
 import dev.brahmkshatriya.echo.utils.Serializer.toJson
 import kotlinx.serialization.Serializable
 import kotlin.io.encoding.Base64
@@ -481,7 +482,7 @@ object MediaItemUtils {
             // PlayerBitmapLoader -> loadDrawable -> builder.data(resId), the same path as any ResourceIdImageHolder.
             // [CORRECTED 2026-11-29] Now art_music_session, not art_music: art_music took the service's theme tint and has no
             // background, so the car showed a dark note on its light grey. art_music_session has fixed colours on its own tile.
-            .setArtworkUri((cover ?: R.drawable.art_music_session.toResourceImageHolder()).toUriWithJson())
+            .setArtworkUri((cover.playerResolution() ?: R.drawable.art_music_session.toResourceImageHolder()).toUriWithJson())
             .setUserRating(
                 if (isLiked) ThumbRating(true) else ThumbRating()
             )

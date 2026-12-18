@@ -13,6 +13,7 @@ import dev.brahmkshatriya.echo.utils.CoroutineUtils.futureCatching
 import dev.brahmkshatriya.echo.utils.Serializer.toData
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadDrawable
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.playerCoverPx
+import dev.brahmkshatriya.echo.utils.image.ImageUtils.playerResolution
 import kotlinx.coroutines.CoroutineScope
 
 @UnstableApi
@@ -45,7 +46,8 @@ class PlayerBitmapLoader(
         // same way as before, so the car, notification and lock screen look unchanged. Network covers are cached as before.
         // [CORRECTED 2026-11-29] The placeholder is art_music_session now, with fixed colours and no theme attribute, so the
         // theme leak cannot happen with it. The skip stays for any other resource image.
-        cover.loadDrawable(context, skipMemoryCacheForResources = true, sizePx = playerCoverPx())?.toBitmapOrNull()
+        cover.playerResolution()
+            .loadDrawable(context, skipMemoryCacheForResources = true, sizePx = playerCoverPx())?.toBitmapOrNull()
             ?: error("Failed to load bitmap of $cover")
     }
 }

@@ -239,6 +239,28 @@ object ImageUtils {
         if (sizePx != null) size(sizePx).precision(Precision.INEXACT)
     }
 
+    /**
+     * Ask known image CDNs for a larger source image. Decode sizing cannot improve an already
+     * downscaled thumbnail; provider URL formats we do not recognize remain untouched.
+     */
+    fun ImageHolder?.playerResolution(): ImageHolder? {
+        val holder = this as? ImageHolder.NetworkRequestImageHolder ?: return this
+        val url = holder.request.url
+        val upgraded = when {
+            url.contains("cdn-images.dzcdn.net/images/") ->
+                url.replace(Regex("""\d+x\d+(?=-000000-)"""), "1920x1920")
+            url.contains("googleusercontent.com/") ->
+                url.replace(Regex("""w\d+-h\d+"""), "w1920-h1920")
+                    .replace(Regex("""=s\d+"""), "=s1920")
+            url.contains("ytimg.com/") ->
+                url.replace("mqdefault.jpg", "maxresdefault.jpg")
+                    .replace("hqdefault.jpg", "maxresdefault.jpg")
+            else -> url
+        }
+        if (upgraded == url) return this
+        return holder.copy(request = holder.request.copy(url = upgraded))
+    }
+
     fun <T : View> ImageHolder?.loadWithThumb(
         view: T, thumbnail: Drawable? = null,
         error: Int? = null,

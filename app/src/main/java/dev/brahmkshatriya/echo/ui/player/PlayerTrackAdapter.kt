@@ -29,6 +29,7 @@ import dev.brahmkshatriya.echo.utils.image.ImageUtils.findInMemory
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.getCachedDrawable
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadWithThumb
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.playerCoverPx
+import dev.brahmkshatriya.echo.utils.image.ImageUtils.playerResolution
 import dev.brahmkshatriya.echo.utils.ui.GestureListener
 import dev.brahmkshatriya.echo.utils.ui.GestureListener.Companion.handleGestures
 import dev.brahmkshatriya.echo.utils.ui.UiUtils.dpToPx
@@ -335,7 +336,7 @@ class PlayerTrackAdapter(
             val old = standIn(item)
             val boundId = item?.mediaId
             pendingMediaId = boundId
-            item?.track?.cover.loadWithThumb(
+            item?.track?.cover.playerResolution().loadWithThumb(
                 binding.playerTrackCover, old,
                 sizePx = playerCoverPx(),
                 onDelivered = { drawable ->
@@ -391,7 +392,7 @@ class PlayerTrackAdapter(
                 pendingMediaId = boundId
                 coverDrawable = null
                 val old = standIn(item)
-                item?.track?.cover.loadWithThumb(
+                item?.track?.cover.playerResolution().loadWithThumb(
                     binding.playerTrackCover, old,
                     sizePx = playerCoverPx(),
                     onDelivered = { drawable ->

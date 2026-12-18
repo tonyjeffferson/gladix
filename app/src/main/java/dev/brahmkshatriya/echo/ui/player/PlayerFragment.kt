@@ -94,6 +94,7 @@ import dev.brahmkshatriya.echo.utils.image.ImageUtils.getCachedDrawable
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadBlurred
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.loadWithThumb
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.playerCoverPx
+import dev.brahmkshatriya.echo.utils.image.ImageUtils.playerResolution
 import dev.brahmkshatriya.echo.utils.image.ImageUtils.warmMemoryCache
 import dev.brahmkshatriya.echo.utils.ui.AnimationUtils.animateVisibility
 import dev.brahmkshatriya.echo.utils.ui.AutoClearedValue.Companion.autoClearedNullable
@@ -924,7 +925,18 @@ class PlayerFragment : Fragment() {
                 // issue at wake - retryLoad returns early on `coverDrawable != null`, bind on
                 // `item?.mediaId == lastBoundMediaId` - in which case a warm cache is never consulted and
                 // this refutes for a reason unrelated to warming.
-                context?.let { ctx -> it.mediaItem.track.cover.warmMemoryCache(ctx) }
+                context?.let { ctx ->
+                    it.mediaItem.track.cover.playerResolution().warmMemoryCache(ctx)
+                    // Media3's preload is for the immediate next item; warm its artwork at the same
+                    // display-sized rendition so opening the next page does not fetch a thumbnail.
+                    val queueIndex = viewModel.queue.indexOfFirst { queued ->
+                        queued.mediaId == it.mediaItem.mediaId
+                    }
+                    if (queueIndex >= 0) {
+                        viewModel.queue.getOrNull(queueIndex + 1)?.track?.cover
+                            .playerResolution()?.warmMemoryCache(ctx)
+                    }
+                }
             }
         }
 
